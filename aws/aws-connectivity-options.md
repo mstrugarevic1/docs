@@ -2,7 +2,19 @@
 
 How to connect VPCs, AWS accounts, and on-premises networks, and what to check when a connection fails. Checked against the AWS documentation in December 2026.
 
-**Contents:** [Choose an option](#choose-an-option) · [VPC Peering](#vpc-peering) · [Transit Gateway](#transit-gateway) · [Cloud WAN](#cloud-wan) · [PrivateLink](#privatelink) · [Site-to-Site VPN](#site-to-site-vpn) · [Direct Connect](#direct-connect) · [Routing and security](#routing-and-security) · [DNS](#dns) · [Troubleshooting](#troubleshooting) · [References](#references)
+## Table of Contents
+
+- [Choose an option](#choose-an-option)
+- [VPC Peering](#vpc-peering)
+- [Transit Gateway](#transit-gateway)
+- [Cloud WAN](#cloud-wan)
+- [PrivateLink](#privatelink)
+- [Site-to-Site VPN](#site-to-site-vpn)
+- [Direct Connect](#direct-connect)
+- [Routing and security](#routing-and-security)
+- [DNS](#dns)
+- [Troubleshooting](#troubleshooting)
+- [References](#references)
 
 ## Choose an option
 
