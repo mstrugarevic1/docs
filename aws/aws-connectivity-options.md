@@ -2,7 +2,7 @@
 
 How to connect VPCs, AWS accounts, and on-premises networks, and what to check when a connection fails. Checked against the AWS documentation in December 2026.
 
-**Contents:** [Choose an option](#choose-an-option) · [VPC Peering](#vpc-peering) · [Transit Gateway](#transit-gateway) · [PrivateLink](#privatelink) · [Site-to-Site VPN](#site-to-site-vpn) · [Direct Connect](#direct-connect) · [Routing and security](#routing-and-security) · [DNS](#dns) · [Troubleshooting](#troubleshooting) · [References](#references)
+**Contents:** [Choose an option](#choose-an-option) · [VPC Peering](#vpc-peering) · [Transit Gateway](#transit-gateway) · [Cloud WAN](#cloud-wan) · [PrivateLink](#privatelink) · [Site-to-Site VPN](#site-to-site-vpn) · [Direct Connect](#direct-connect) · [Routing and security](#routing-and-security) · [DNS](#dns) · [Troubleshooting](#troubleshooting) · [References](#references)
 
 ## Choose an option
 
@@ -23,7 +23,7 @@ CIDR ranges must not overlap, except with PrivateLink.
 
 ## VPC Peering
 
-A direct connection between two VPCs, also across accounts and Regions.
+A direct, private connection between two VPCs, also across accounts and Regions. Use it when a few VPCs need to talk to each other and the number will stay small. It has no hourly charge and no gateway to manage. Do not use it when VPCs must reach each other through a third VPC.
 
 <p align="center">
   <img src="../images/vpc-peering.png" alt="Two VPC peering connections, and no path from VPC A to VPC C through VPC B" width="800">
@@ -34,7 +34,7 @@ A direct connection between two VPCs, also across accounts and Regions.
 
 ## Transit Gateway
 
-A Regional router for VPCs, VPN connections, and Direct Connect gateways.
+A Regional router that connects VPCs, VPN connections, and Direct Connect gateways. Use it when you have many VPCs, need to separate environments, or want one shared connection to on-premises. For two or three VPCs, peering is usually cheaper and simpler.
 
 <p align="center">
   <img src="../images/tgw.png" alt="Transit Gateway with production, development, and shared VPCs, and hybrid connections" width="800">
@@ -46,9 +46,13 @@ A Regional router for VPCs, VPN connections, and Direct Connect gateways.
 - Both directions need a route. Without a route to VPC C in the shared table, requests arrive but responses are dropped.
 - For central inspection, attach AWS Network Firewall to the transit gateway. With a firewall in your own VPC, turn on appliance mode for that attachment, so both directions use the same Availability Zone.
 
+## Cloud WAN
+
+A managed global network, defined by one central policy. Use it when you have many VPCs and sites in several Regions and do not want to manage peering and routes between transit gateways yourself. For one Region, Transit Gateway is usually enough.
+
 ## PrivateLink
 
-Private access to one service, without connecting the networks.
+Private access to one service in another VPC or account, without connecting the networks. Use it when consumers need one application or AWS service, not the whole network, or when CIDR ranges overlap. Do not use it when both sides must start connections.
 
 <p align="center">
   <img src="../images/private-link.png" alt="Consumer VPC reaching a provider service through an interface endpoint and AWS PrivateLink" width="800">
@@ -61,7 +65,7 @@ Private access to one service, without connecting the networks.
 
 ## Site-to-Site VPN
 
-IPsec over the internet, to a transit gateway, a virtual private gateway, or Cloud WAN.
+An encrypted IPsec connection between your network and AWS over the internet. It ends on a transit gateway, a virtual private gateway, or Cloud WAN. Use it when you need a connection quickly, traffic is moderate, or you need a backup for Direct Connect. Latency and throughput depend on the internet, so it is a poor fit for workloads that need them to be stable.
 
 <p align="center">
   <img src="../images/aws-site-to-site-vpn.png" alt="Site-to-Site VPN with two IPsec tunnels in different Availability Zones" width="800">
@@ -75,7 +79,7 @@ IPsec over the internet, to a transit gateway, a virtual private gateway, or Clo
 
 ## Direct Connect
 
-A dedicated link to AWS through a Direct Connect location.
+A dedicated link between your network and AWS, through a Direct Connect location, that does not use the internet. Use it for large, steady data transfers or when latency must be predictable. Setup can take weeks or longer, so plan ahead and consider a VPN until the link is ready.
 
 <p align="center">
   <img src="../images/AWS-Direct-Connect.png" alt="Two Direct Connect locations and a backup VPN connected to a Transit Gateway" width="800">
