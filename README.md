@@ -9,7 +9,7 @@ This repository contains documentation and small supporting documentation toolin
 ### AWS
 
 * [AWS and Hybrid Disaster Recovery Guide](aws/disaster-recovery-aws-hybrid.md) — Practical DR concepts for AWS and hybrid environments, including RTO/RPO, backup and restore, pilot light, warm standby, active-active, testing, and failback.
-* [AWS Connectivity Options — Practical DevOps Reference](aws/aws-connectivity-options.md) — A practical reference for VPC peering, Transit Gateway, PrivateLink, VPN, Direct Connect, routing tradeoffs, and connectivity decision points.
+* [AWS Connectivity Options](aws/aws-connectivity-options.md) — VPC peering, Transit Gateway, PrivateLink, Site-to-Site VPN, and Direct Connect, with diagrams for each option, routing, hybrid DNS, and troubleshooting.
 * [AWS Multi-Account Basics](aws/aws-multi-account-basics.md) — A beginner-friendly introduction to AWS multi-account architecture, account responsibilities, centralized access, security, logging and basic cross-account connectivity.
 * [AWS to Azure Service Comparison](aws/aws-azure-service-comparison.md) — Approximate AWS to Azure service equivalents, with notes on where the mappings differ.
 

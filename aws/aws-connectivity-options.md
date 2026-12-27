@@ -1,331 +1,257 @@
-# AWS Connectivity Options — Practical DevOps Reference
+# AWS Connectivity Options
 
-This reference is for engineers selecting or troubleshooting AWS connectivity options. It is intentionally practical: enough detail to reason during design reviews and incidents, without turning into a full networking textbook.
+A reference for choosing and troubleshooting connections between VPCs, AWS accounts, and on-premises networks. AWS behavior and limits were checked against the AWS documentation in December 2026.
 
 ## Table of Contents
 
-- [1. Purpose](#1-purpose)
-- [2. Connectivity Decision Overview](#2-connectivity-decision-overview)
-- [3. VPC Peering](#3-vpc-peering)
-- [4. Transit Gateway](#4-transit-gateway)
-- [5. AWS PrivateLink](#5-aws-privatelink)
-- [6. Site-to-Site VPN](#6-site-to-site-vpn)
-- [7. AWS Direct Connect](#7-aws-direct-connect)
-- [8. Route Tables](#8-route-tables)
-- [9. Security Groups, NACLs, and Firewalls](#9-security-groups-nacls-and-firewalls)
-- [10. DNS Considerations](#10-dns-considerations)
-- [11. Common Connectivity Problems](#11-common-connectivity-problems)
-- [12. Practical Troubleshooting Order](#12-practical-troubleshooting-order)
-- [13. Decision Guide](#13-decision-guide)
-- [14. Operational Summary](#14-operational-summary)
+- [1. Choosing an option](#1-choosing-an-option)
+- [2. VPC Peering](#2-vpc-peering)
+- [3. Transit Gateway](#3-transit-gateway)
+- [4. AWS PrivateLink](#4-aws-privatelink)
+- [5. Site-to-Site VPN](#5-site-to-site-vpn)
+- [6. AWS Direct Connect](#6-aws-direct-connect)
+- [7. Routing](#7-routing)
+- [8. Security groups, NACLs, and firewalls](#8-security-groups-nacls-and-firewalls)
+- [9. DNS](#9-dns)
+- [10. Troubleshooting](#10-troubleshooting)
+- [References](#references)
 
-## 1. Purpose
-
-Selecting an AWS connectivity option depends on the number of networks, required communication scope, transitive routing requirements, CIDR overlap, bandwidth and latency, availability requirements, security boundaries, operational complexity, and cost.
-
-> A connection resource alone is not enough. End-to-end connectivity also requires correct forward and return routes, security rules, DNS resolution, and application listeners.
-
-## 2. Connectivity Decision Overview
-
-| Requirement                                                  | Typical option                           |
-| ------------------------------------------------------------ | ---------------------------------------- |
-| Connect two VPCs directly                                    | VPC Peering                              |
-| Connect many VPCs through a central router                   | Transit Gateway                          |
-| Expose one private service without full network connectivity | PrivateLink                              |
-| Connect on-premises over the internet                        | Site-to-Site VPN                         |
-| Dedicated private on-premises connectivity                   | Direct Connect                           |
-| Highly available hybrid connectivity                         | Redundant Direct Connect with VPN backup |
-
-## 3. VPC Peering
-
-VPC Peering provides direct private connectivity between two VPCs. It can work across accounts and regions, and traffic uses private IP addresses. The VPC CIDR ranges must not overlap.
-
-VPC Peering is non-transitive. Each side needs route-table entries for the other VPC, and security groups, NACLs, DNS settings, and application listeners still need to allow the traffic.
+## 1. Choosing an option
 
 <p align="center">
-  <img src="../images/vpc-peering.png" alt="VPC Peering architecture and non-transitive routing" width="760">
+  <img src="../images/decision-flow.png" alt="Decision flow for choosing an AWS connectivity option" width="800">
 </p>
 
-Route examples:
+| Option | Connects | Transitive | Overlapping CIDRs | Use it when |
+| --- | --- | --- | --- | --- |
+| VPC Peering | Two VPCs | No | No | There are a few VPCs and simple routes |
+| Transit Gateway | VPCs, VPN, Direct Connect in a Region | Yes | No | There are many VPCs, or routing must be segmented |
+| AWS Cloud WAN | Networks in many Regions | Yes | No | One central policy must manage a global network |
+| PrivateLink | Clients to one service or resource | Not applicable | Yes | The other side must not get network access |
+| Site-to-Site VPN | On-premises to AWS over the internet | Through Transit Gateway | No | You need a quick start, moderate traffic, or a backup path |
+| Direct Connect | On-premises to AWS over a dedicated link | Through Transit Gateway | No | You need predictable bandwidth and latency |
 
-```text
-VPC A route table:
-10.20.0.0/16 → pcx-123456
+Cost, compliance, and who operates the network can change the choice.
 
-VPC B route table:
-10.0.0.0/16 → pcx-123456
-```
+## 2. VPC Peering
 
-Non-transitive routing:
-
-```text
-VPC A ←→ VPC B ←→ VPC C
-
-VPC A cannot reach VPC C through VPC B.
-A separate connection or central routing service is required.
-```
-
-Use VPC Peering when there are only a small number of direct VPC-to-VPC connections, routing is simple, CIDRs do not overlap, and there is no need for a central routing domain.
-
-Do not use VPC Peering for a large mesh, for transitive routing, for overlapping CIDRs, or when centralized inspection and segmentation are core requirements. It becomes difficult to manage as the number of VPCs grows.
-
-## 4. Transit Gateway
-
-Transit Gateway is a regional network transit hub. It connects multiple VPCs, VPNs, and Direct Connect connectivity through attachments. It supports transitive routing and is commonly used for hub-and-spoke architectures.
-
-Transit Gateway has its own route tables. This allows route-domain separation, such as production, non-production, shared services, and hybrid connectivity. It is simpler than managing a large peering mesh, but it adds cost and routing complexity.
+VPC Peering is a direct connection between two VPCs. It works across accounts and Regions.
 
 <p align="center">
-  <img src="../images/tgw.png" alt="Transit Gateway hub-and-spoke architecture" width="760">
+  <img src="../images/vpc-peering.png" alt="Two VPC peering connections, and no path from VPC A to VPC C through VPC B" width="800">
 </p>
 
-There are two routing layers to verify:
+- Both VPCs need a route to the other CIDR through the peering connection (`pcx-...`).
+- The CIDR ranges must not overlap.
+- Peering is not transitive. If A is peered with B, and B with C, A still cannot reach C.
 
-```text
-VPC subnet route table
-        ↓
-Transit Gateway attachment
-        ↓
-Transit Gateway route table
-        ↓
-Destination attachment
-        ↓
-Destination VPC route table
-```
+A full mesh of `n` VPCs needs `n × (n - 1) / 2` peering connections: 10 for 5 VPCs, 45 for 10. Use Transit Gateway before you get there.
 
-Attachment association and route propagation are different concepts. Association decides which TGW route table an attachment uses for forwarding. Propagation controls whether routes from an attachment are inserted into a TGW route table.
+## 3. Transit Gateway
 
-Segmentation example:
-
-```text
-Production TGW route table:
-- production VPCs
-- shared services
-- on-premises
-
-Non-production TGW route table:
-- development VPCs
-- testing VPCs
-- shared services
-
-No direct route between production and development unless explicitly required.
-```
-
-## 5. AWS PrivateLink
-
-AWS PrivateLink provides private access to a specific service. It does not provide full network-to-network connectivity.
-
-PrivateLink commonly uses an endpoint service backed by a Network Load Balancer. Consumers create interface VPC endpoints in their VPCs. Traffic stays on private AWS networking, and consumers do not need routes to the provider VPC CIDR.
+Transit Gateway is a Regional router. VPCs, VPN connections, and Direct Connect gateways connect to it through attachments.
 
 <p align="center">
-  <img src="../images/private-link.png" alt="AWS PrivateLink architecture" width="620">
+  <img src="../images/tgw.png" alt="Transit Gateway with production, development, and shared VPCs, and hybrid connections" width="800">
 </p>
 
-PrivateLink is useful for SaaS, cross-account services, and strict security boundaries. It avoids exposing an entire VPC network when only one service should be reachable.
+Traffic is routed twice: first by the subnet route table in the VPC, then by the Transit Gateway route table.
 
-```text
-VPC Peering / Transit Gateway:
-network-to-network connectivity
+- **Association** selects the route table for traffic that comes from an attachment. Each attachment is associated with one table.
+- **Propagation** adds the routes of an attachment to a route table. An attachment can propagate to many tables.
 
-PrivateLink:
-consumer-to-specific-service connectivity
-```
+This is how environments are separated. In the diagram, the production table has no route to VPC C, and the non-production table has no route to VPC A or B.
 
-Limitations include service directionality, endpoint and data-processing cost, per-AZ endpoint placement, DNS behavior, and load balancer requirements. It is a service exposure pattern, not a general routing fabric.
+| TGW route table | Associated attachments | Propagated from |
+| --- | --- | --- |
+| Production | VPC A, VPC B | VPC A, VPC B, Shared Services VPC, Direct Connect gateway, VPN |
+| Non-production | VPC C | VPC C, Shared Services VPC |
+| Shared | Shared Services VPC | VPC A, VPC B, VPC C |
+| Hybrid | Direct Connect gateway, VPN | VPC A, VPC B |
 
-## 6. Site-to-Site VPN
+A route is needed in both directions. If the shared table has no route to VPC C, requests from VPC C arrive but the responses are dropped.
 
-Site-to-Site VPN uses encrypted IPsec tunnels over the public internet to connect an on-premises network to AWS. It terminates on a Virtual Private Gateway or Transit Gateway and normally provides two tunnels for redundancy.
+For central inspection, AWS Network Firewall can attach directly to a transit gateway. If a stateful firewall runs in your own inspection VPC, enable appliance mode on that VPC attachment so both directions use the same Availability Zone.
 
-VPN can use static routes or BGP. It is useful for initial hybrid connectivity, smaller environments, and backup connectivity. Latency and bandwidth depend on internet conditions.
+## 4. AWS PrivateLink
+
+PrivateLink gives a client private access to one service. It does not connect the two networks.
 
 <p align="center">
-  <img src="../images/aws-site-to-site-vpn.png" alt="AWS Site-to-Site VPN architecture" width="620">
+  <img src="../images/private-link.png" alt="Consumer VPC reaching a provider service through an interface endpoint and AWS PrivateLink" width="800">
 </p>
 
-Both tunnels should be configured and monitored. Configuring only one tunnel removes the intended AWS tunnel redundancy.
+- The interface endpoint is a set of network interfaces, one in each selected subnet. The client connects to their private IP addresses.
+- The provider puts a Network Load Balancer in front of the service and creates an endpoint service from it.
+- Only the consumer can start connections.
+- No routes are added, so the VPC CIDRs can overlap.
 
-Check matching encryption parameters, BGP ASN configuration, route propagation, firewall rules, overlapping CIDRs, tunnel health, and tunnel monitoring. A VPN tunnel being up only proves that the tunnel exists; it does not prove that application traffic can pass.
+Since December 2024 there is also the **resource endpoint**. It gives access to a single resource, such as a database, without a load balancer. The provider creates a resource gateway in its VPC and shares the resource through AWS RAM.
 
-## 7. AWS Direct Connect
+Endpoint services can also be shared across Regions. PrivateLink then handles failover between Availability Zones, but not between Regions.
 
-AWS Direct Connect provides dedicated private connectivity from a data center or colocation facility to AWS. It is commonly used for larger or sustained hybrid traffic because throughput and latency are more predictable than internet-based VPN.
+## 5. Site-to-Site VPN
 
-Direct Connect uses virtual interfaces and can connect through a Direct Connect Gateway to a Transit Gateway or Virtual Private Gateway. It is not automatically highly available. Resilient designs use redundant physical connections and locations, and VPN is commonly retained as backup.
+Site-to-Site VPN connects an on-premises network to AWS with IPsec over the internet. On the AWS side it ends on a transit gateway, a virtual private gateway, or Cloud WAN.
 
 <p align="center">
-  <img src="../images/AWS-Direct-Connect.png" alt="AWS Direct Connect architecture" width="720">
+  <img src="../images/aws-site-to-site-vpn.png" alt="Site-to-Site VPN with two IPsec tunnels in different Availability Zones" width="800">
 </p>
 
-Resilient design:
+- Each connection has two tunnels that end in different Availability Zones. Configure and monitor both.
+- Traffic from AWS prefers one of the tunnels, so a request and its response can use different tunnels. The customer firewall must allow this.
+- A standard tunnel supports up to 1.25 Gbps. A large bandwidth tunnel supports up to 5 Gbps, but only on Transit Gateway or Cloud WAN.
+- With BGP, a transit gateway can spread traffic over several tunnels (ECMP). A virtual private gateway cannot.
 
-The diagram shows the primary Direct Connect path. Resilient designs should use redundant Direct Connect paths and usually keep Site-to-Site VPN as a backup path.
+A tunnel in state `UP` shows only that IPsec works. Routes, firewalls, and security groups can still block the application.
 
-Direct Connect does not mean traffic is automatically encrypted end to end. Use MACsec where supported or application-level encryption where required by policy, compliance, or data sensitivity.
+## 6. AWS Direct Connect
 
-## 8. Route Tables
+Direct Connect is a dedicated link from a data center to AWS through a Direct Connect location. Its bandwidth and latency are more predictable than on a VPN.
 
-AWS route tables use longest-prefix matching. The most specific matching route wins.
+<p align="center">
+  <img src="../images/AWS-Direct-Connect.png" alt="Two Direct Connect locations and a backup VPN connected to a Transit Gateway" width="760">
+</p>
 
-```text
-Destination        Target
-10.0.0.0/16        local
-10.20.0.0/16       tgw-123456
-10.20.1.0/24       firewall-endpoint
-0.0.0.0/0          nat-123456
-```
+### Virtual interfaces
 
-```text
-Traffic to 10.20.1.10 uses the /24 route because it is more specific
-than the 10.20.0.0/16 route.
-```
+| VIF type | Connects to |
+| --- | --- |
+| Private | A virtual private gateway, directly or through a Direct Connect gateway |
+| Transit | One or more transit gateways through a Direct Connect gateway |
+| Public | Public AWS endpoints, such as Amazon S3 |
 
-> Always verify the complete forward and return path. A valid route in only one direction does not provide working connectivity.
+One Direct Connect gateway cannot serve both transit gateways and virtual private gateways.
 
-Full path to inspect:
+With a transit gateway, AWS advertises to on-premises only the prefixes in the **allowed prefixes** list, exactly as they are written there. If a new VPC is not reachable from on-premises, check this list first.
 
-```text
-Source application
-    ↓
-Source security group
-    ↓
-Source subnet route table
-    ↓
-Peering / TGW / VPN / Direct Connect
-    ↓
-Destination route table
-    ↓
-Destination NACL
-    ↓
-Destination security group
-    ↓
-Application listener
-    ↓
-Return path
-```
+### Redundancy
 
-## 9. Security Groups, NACLs, and Firewalls
+One connection is a single point of failure.
 
-### Security groups
+| Model | Design | SLA target |
+| --- | --- | --- |
+| Maximum resiliency | Separate connections on separate devices in more than one location | 99.99% |
+| High resiliency | One connection in each of two locations | 99.9% |
+| Development and test | Two connections on separate devices in one location | None listed |
 
-Security groups are stateful and are attached to ENIs or supported resources. Return traffic is automatically allowed. Permit only required protocols, ports, and sources.
+The diagram shows high resiliency with a VPN as the last backup. The SLA also has other requirements, listed in the Direct Connect SLA.
 
-### Network ACLs
+### Path selection
 
-Network ACLs are stateless and are attached to subnets. They require explicit forward and return rules. Ephemeral ports may need to be allowed, especially for return traffic.
+Each side chooses the path for the traffic it sends, so configure both sides.
 
-### Network Firewall or third-party appliances
+**From AWS to on-premises.** Tag the prefixes that you advertise with a local preference community:
 
-Centralized inspection can use AWS Network Firewall or third-party appliances. These designs require deliberate routing and can introduce asymmetric-routing problems. Appliance mode may be required in some Transit Gateway designs.
+| Community | Preference |
+| --- | --- |
+| `7224:7300` | High |
+| `7224:7200` | Medium |
+| `7224:7100` | Low |
 
-## 10. DNS Considerations
+AWS checks the longest prefix first, then local preference, then AS path length.
 
-Working routes do not guarantee working DNS. Verify the name from the source environment, not only from an administrator workstation.
+**From on-premises to AWS.** Set local preference on your own routers: highest for the primary connection, lowest for the VPN.
 
-Common DNS components include Route 53 private hosted zones, VPC DNS settings, conditional forwarding, Route 53 Resolver inbound endpoints, Route 53 Resolver outbound endpoints, on-premises DNS integration, private DNS with interface endpoints, and cross-account private hosted-zone associations.
+**Direct Connect and VPN on the same transit gateway.** For the same prefix, the transit gateway prefers Direct Connect routes over VPN routes that it learned with BGP. Two mistakes break this:
 
-Hybrid inbound example:
+- A static route to the VPN attachment wins over the propagated Direct Connect route.
+- A more specific prefix over the VPN wins, because the longest prefix is always checked first.
 
-```text
-On-Premises DNS
-      |
-      | forwards aws.internal
-      v
-Route 53 Resolver Inbound Endpoint
-      |
-Private Hosted Zone
-```
+### Encryption
 
-Hybrid outbound example:
+Direct Connect does not encrypt traffic by default. Use MACsec on connections that support it, a Site-to-Site VPN over Direct Connect, or TLS in the application.
 
-```text
-AWS workload
-      |
-      | queries corp.internal
-      v
-Route 53 Resolver Outbound Endpoint
-      |
-On-Premises DNS
-```
+## 7. Routing
 
-## 11. Common Connectivity Problems
+The most specific route wins:
 
-| Symptom | Common cause | What to verify |
-| ------- | ------------ | -------------- |
-| Connection timeout | Missing route, security-group denial, firewall denial, or application unreachable | Forward route, return route, SGs, NACLs, firewall policy, listener |
-| Connection refused | Destination reached but service is not listening or is rejecting the connection | Process bind address, port, local firewall, load balancer target health |
-| Traffic works in one direction only | Missing return route, stateless NACL rule, or asymmetric routing | Reverse route, ephemeral ports, firewall state tables |
-| VPC peering is active but traffic fails | Missing route-table entry, overlapping CIDRs, SG denial, or DNS issue | Both VPC route tables, CIDRs, SG references, private DNS settings |
-| Transit Gateway attachment exists but no traffic passes | Wrong TGW route-table association or route not propagated | Attachment association, propagation, TGW route tables, VPC subnet routes |
-| VPN tunnel is up but application traffic fails | Route, firewall, BGP, CIDR, or security control mismatch | BGP routes, propagated routes, customer firewall, SGs, NACLs |
-| Direct Connect is active but a prefix is unreachable | Incorrect BGP advertisement or route filtering | Advertised prefixes, accepted routes, VIF state, TGW/VGW route tables |
-| DNS resolves to the wrong address | Resolver rule, private zone, or split-horizon mismatch | Source resolver, PHZ associations, conditional forwarders, endpoint private DNS |
-| Private hostname does not resolve | Missing private hosted-zone association or resolver path | VPC DNS settings, PHZ association, inbound/outbound endpoint rules |
-| Traffic reaches a firewall but not the destination | Firewall denial, missing post-firewall route, or asymmetric return | Firewall logs, route after inspection, return path through same appliance |
-| Intermittent cross-AZ or cross-network failures | MTU, fragmentation, asymmetric routing, or inconsistent AZ routing | Path MTU, DF behavior, route tables per subnet, appliance mode |
+| Destination | Target |
+| --- | --- |
+| `10.0.0.0/16` | `local` |
+| `10.20.0.0/16` | `tgw-123456` |
+| `10.20.1.0/24` | `vpce-firewall` |
+| `0.0.0.0/0` | `nat-123456` |
 
-## 12. Practical Troubleshooting Order
+Traffic to `10.20.1.10` goes to the firewall endpoint, because `/24` is more specific than `/16`.
 
-```text
-1. Confirm source and destination IP addresses.
-2. Confirm that CIDR ranges do not overlap.
-3. Verify the application is listening on the expected port.
-4. Check source and destination security groups.
-5. Check subnet NACLs.
-6. Inspect the source subnet route table.
-7. Inspect peering, TGW, VPN, or Direct Connect state.
-8. Inspect the destination route table.
-9. Verify the complete return path.
-10. Verify DNS resolution from the source environment.
-11. Check firewall and inspection layers.
-12. Check VPC Flow Logs and relevant service logs.
-13. Test TCP connectivity independently from the application.
-14. Check MTU, fragmentation, and asymmetric routing if the failure is intermittent.
-```
+Propagated routes from VPN or Direct Connect never replace the local route of the VPC, even if they are more specific.
 
-Useful commands:
+Check the whole path, in both directions:
+
+<p align="center">
+  <img src="../images/traffic-path.png" alt="Request and response path between two VPCs through security groups, network ACLs, and route tables" width="800">
+</p>
+
+## 8. Security groups, NACLs, and firewalls
+
+| Control | Attached to | Stateful | Return traffic |
+| --- | --- | --- | --- |
+| Security group | Network interface | Yes | Allowed automatically |
+| Network ACL | Subnet | No | Needs its own rule, usually for ephemeral ports |
+| Stateful firewall | Traffic path | Yes | Must pass through the same firewall endpoint |
+
+Inbound rules can reference a security group in another VPC over peering in the same Region, and since September 2024 also over a transit gateway in the same Region. On a transit gateway, turn on security group referencing for the gateway and for the attachments. Outbound rules cannot use it.
+
+## 9. DNS
+
+A working route does not mean that names resolve. Test DNS from the source host, not from your laptop.
+
+<p align="center">
+  <img src="../images/hybrid-dns.png" alt="Hybrid DNS with Route 53 VPC Resolver inbound and outbound endpoints" width="800">
+</p>
+
+| Direction | Path |
+| --- | --- |
+| On-premises to AWS | On-premises DNS forwards `aws.internal` → Route 53 VPC Resolver inbound endpoint → private hosted zone |
+| AWS to on-premises | Resolver rule for `corp.internal` → Route 53 VPC Resolver outbound endpoint → on-premises DNS |
+| VPC to PrivateLink | Private DNS on the endpoint returns the endpoint IP addresses |
+
+A private hosted zone works only in the VPCs that are associated with it.
+
+## 10. Troubleshooting
+
+| Symptom | Check first |
+| --- | --- |
+| Connection timeout | Routes in both directions, security groups, NACLs, firewall |
+| Connection refused | The network works. Check the listener, its bind address, and the port |
+| Works in one direction only | Return route, NACL ephemeral ports, asymmetric routing |
+| Peering is active, no traffic | Route tables in both VPCs, security groups |
+| TGW attachment is available, no traffic | Association, propagation, and the subnet route table |
+| VPN tunnel is `UP`, no traffic | BGP routes, on-premises firewall, overlapping CIDRs |
+| Traffic uses the VPN instead of Direct Connect | Static TGW route or a more specific prefix over the VPN |
+| Direct Connect is up, one VPC is unreachable | Allowed prefixes list, TGW route table |
+| Name resolves to a public or wrong address | Private hosted zone association, Resolver rules, endpoint private DNS |
+| Small requests work, large ones hang | MTU. VPN traffic is limited to 1500 bytes, minus the IPsec overhead |
+
+Work in this order:
+
+1. Get the source IP, destination IP, and port.
+2. Resolve the name from the source host.
+3. Test the TCP connection without the application.
+4. Run Reachability Analyzer. It checks the configuration inside AWS without sending traffic.
+5. Look for `REJECT` in VPC Flow Logs on both sides. If there is no record on the destination side, the problem is routing.
+6. Check the return path.
 
 ```bash
-dig service.internal
-nslookup service.internal
-curl -v https://service.internal
+dig +short service.internal
 nc -vz service.internal 443
-traceroute destination-ip
-tracepath destination-ip
-ip route
-ss -lntup
+curl -v https://service.internal
+ip route get 10.20.1.10
+tracepath 10.20.1.10
+ss -lntp
 ```
 
-Traditional traceroute may provide limited information across AWS-managed routing components.
+`traceroute` often shows gaps, because AWS-managed hops may not answer.
 
-Useful AWS services and tools:
+## References
 
-```text
-VPC Flow Logs
-Reachability Analyzer
-Transit Gateway Network Manager
-CloudWatch VPN metrics
-Direct Connect CloudWatch metrics
-Route 53 Resolver query logs
-```
-
-## 13. Decision Guide
-
-<p align="center">
-  <img src="../images/decision-flow.png" alt="AWS connectivity options decision flow" width="760">
-</p>
-
-Actual selection also depends on cost, region, throughput, compliance, organizational ownership, and expected growth.
-
-## 14. Operational Summary
-
-> Start by determining how many networks are involved, whether full bidirectional connectivity or access to one service is required, whether routing must be transitive, and whether CIDR ranges overlap. Use VPC Peering for direct connectivity between a small number of VPCs, Transit Gateway for centralized connectivity across multiple networks, and PrivateLink for private access to a specific service. For hybrid connectivity, Site-to-Site VPN provides a quick or backup path, while Direct Connect provides more predictable private connectivity. In every design, verify forward and return routes, security groups, NACLs, DNS, firewall rules, and application listeners.
-
-Final reminder:
-
-```text
-Connection exists ≠ application connectivity works.
-
-Always verify:
-routing + return path + security + DNS + listener
-```
+- [How AWS Transit Gateway works](https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html)
+- [Transit Gateway VPC attachments and appliance mode](https://docs.aws.amazon.com/vpc/latest/tgw/tgw-vpc-attachments.html)
+- [Access VPC resources through AWS PrivateLink](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html)
+- [Site-to-Site VPN tunnel options](https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html)
+- [Site-to-Site VPN route priority](https://docs.aws.amazon.com/vpn/latest/s2svpn/vpn-route-priority.html)
+- [Direct Connect gateways and transit gateway associations](https://docs.aws.amazon.com/directconnect/latest/UserGuide/direct-connect-transit-gateways.html)
+- [Allowed prefixes for Direct Connect gateways](https://docs.aws.amazon.com/directconnect/latest/UserGuide/allowed-to-prefixes.html)
+- [Direct Connect routing policies and BGP communities](https://docs.aws.amazon.com/directconnect/latest/UserGuide/routing-and-bgp.html)
+- [Direct Connect Resiliency Toolkit](https://docs.aws.amazon.com/directconnect/latest/UserGuide/resiliency_toolkit.html)
