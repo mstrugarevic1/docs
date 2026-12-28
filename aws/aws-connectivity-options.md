@@ -116,7 +116,7 @@ BGP is how two networks tell each other which CIDRs they can reach. Direct Conne
 </p>
 
 - The most specific prefix wins first. AS_PATH and local preference matter only when the prefixes are the same.
-- Each side controls only the traffic that it sends. Set both directions, or requests and responses use different paths.
+- Each side chooses the path for the traffic that it sends. Local preference sets your choice, and AS_PATH prepending influences the choice of AWS. Set both directions, or requests and responses can use different paths.
 - Use AS_PATH prepending and different local preference values between two VPN connections, not between the two tunnels of one connection. During tunnel maintenance, AWS uses MED to move traffic to the other tunnel, and both settings override MED.
 - Direct Connect uses BGP communities for the same purpose. See [Path selection](#path-selection).
 
