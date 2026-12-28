@@ -5,12 +5,15 @@ How to connect VPCs, AWS accounts, and on-premises networks, and what to check w
 ## Table of Contents
 
 - [Choose an option](#choose-an-option)
+- [CIDR planning](#cidr-planning)
 - [VPC Peering](#vpc-peering)
 - [Transit Gateway](#transit-gateway)
+- [Transit Gateway across accounts and Regions](#transit-gateway-across-accounts-and-regions)
 - [Centralized egress](#centralized-egress)
 - [Cloud WAN](#cloud-wan)
 - [PrivateLink](#privatelink)
 - [Gateway endpoints](#gateway-endpoints)
+- [VPC Lattice](#vpc-lattice)
 - [BGP basics](#bgp-basics)
 - [Site-to-Site VPN](#site-to-site-vpn)
 - [Direct Connect](#direct-connect)
@@ -32,10 +35,27 @@ How to connect VPCs, AWS accounts, and on-premises networks, and what to check w
 | Cloud WAN | Many Regions under one policy | More to operate than one gateway | Core network edges, attachments, data processed |
 | PrivateLink | Access to one service | Only the consumer can connect | Each endpoint per AZ, data processed |
 | Gateway endpoint | S3 and DynamoDB from one VPC | Does not work from other networks | No additional charge |
+| VPC Lattice | Many services across VPCs and accounts | Connects services, not networks | Each service per hour, data processed, requests |
 | Site-to-Site VPN | Quick setup, moderate traffic, backup | Depends on the internet | Each connection, data transfer out |
 | Direct Connect | Steady traffic, predictable latency | A physical link must be ordered | Port hours, data transfer out (or a flat rate) |
 
-CIDR ranges must not overlap, except with PrivateLink.
+CIDR ranges must not overlap, except with PrivateLink and VPC Lattice.
+
+## CIDR planning
+
+Plan CIDR ranges before you create VPCs. Overlapping ranges cannot be routed to each other, and changing the range of a VPC in use usually means moving the workload to a new VPC. Amazon VPC IP Address Manager (IPAM) keeps the plan in one place and gives each new VPC a free range. For a few VPCs, a table in a repository is enough.
+
+| Pool | Example | Purpose |
+| --- | --- | --- |
+| Top level | `10.0.0.0/8` | All private ranges in AWS |
+| Region 1 | `10.0.0.0/12` | One route covers the whole Region |
+| Region 2 | `10.16.0.0/12` | One route covers the whole Region |
+| VPC | `10.1.0.0/16` | Allocated from the pool of its Region |
+
+- Give each Region one continuous block. Other Regions and on-premises then need one route instead of one for each VPC.
+- Reserve the on-premises ranges in the plan, so that no VPC uses them.
+- Share the pools with other accounts through AWS RAM. Create the share in the home Region of the IPAM.
+- If two networks already overlap, use PrivateLink or VPC Lattice for the services that they need, or a private NAT gateway. Move one network to a new range when they need full access.
 
 ## VPC Peering
 
@@ -61,6 +81,20 @@ A Regional router that connects VPCs, VPN connections, and Direct Connect gatewa
 - Environments are separated by missing routes. Production has no route to VPC C, and VPC C has no route to production.
 - Both directions need a route. Without a route to VPC C in the shared table, requests arrive but responses are dropped.
 - For central inspection, attach AWS Network Firewall to the transit gateway. With a firewall in your own VPC that inspects traffic between attachments, turn on appliance mode for that attachment, so both directions use the same Availability Zone.
+
+## Transit Gateway across accounts and Regions
+
+A transit gateway belongs to one account and one Region. Share it through AWS RAM to connect VPCs from other accounts in the same Region. Peer it with another transit gateway to reach another Region. For many Regions, compare this with [Cloud WAN](#cloud-wan).
+
+<p align="center">
+  <img src="../images/tgw-peering.png" alt="Two Regions with shared transit gateways in a network account, connected by transit gateway peering" width="800">
+</p>
+
+- Keep the transit gateway in a network account. Other accounts attach their VPCs, but the network account controls the transit gateway route tables.
+- The owner must accept attachments from other accounts, unless automatic acceptance is turned on.
+- The other side must accept the peering request. Peering supports only static routes, so add a route on both sides.
+- Use a different ASN for each transit gateway.
+- Security group references do not work across peering. Use CIDR ranges in the rules.
 
 ## Centralized egress
 
@@ -106,6 +140,16 @@ Private access from a VPC to Amazon S3 and DynamoDB in the same Region. A gatewa
 - The endpoint route is more specific than `0.0.0.0/0`, so this traffic no longer goes through the NAT gateway.
 - Security groups must allow outbound HTTPS to the prefix list. Network ACLs cannot use prefix lists, so they need the CIDR ranges.
 - The endpoint policy can limit which buckets or tables are reachable.
+
+## VPC Lattice
+
+Connects services across VPCs and accounts without connecting the networks. Services and VPCs join a service network, and clients find each service by its DNS name. Use it when many services call each other and each one needs its own access rules. For one service, PrivateLink is usually simpler. Do not use it when systems need full network access.
+
+- It works with overlapping CIDR ranges and needs no peering or transit gateway between the VPCs.
+- It supports HTTP, HTTPS, gRPC, and TLS passthrough. For TCP resources, such as a database, use a resource configuration.
+- Auth policies control which IAM principals can call a service. They do not apply to resource configurations.
+- Services can be shared with other accounts through AWS RAM.
+- For access from on-premises, create a service network endpoint in a VPC.
 
 ## BGP basics
 
@@ -211,6 +255,7 @@ A working route does not mean that names resolve. Test from the source host, not
 | Connection refused | The host answered. Check the service, its bind address, and the port |
 | Peering is active, no traffic | Route tables in both VPCs |
 | Transit gateway attachment is available, no traffic | Association, propagation, subnet route table |
+| VPCs in two Regions cannot connect | Peering attachment state, static routes on both transit gateways, subnet route tables |
 | S3 or DynamoDB times out from a private subnet | Endpoint route in the subnet route table, security group, network ACL |
 | No internet through the egress VPC | Return routes in the public and firewall subnets, egress route table, firewall rules |
 | VPN tunnel is `UP`, no traffic | BGP routes, on-premises firewall, overlapping CIDRs |
@@ -251,11 +296,15 @@ If that does not show the problem:
 
 ## References
 
+- [How IPAM works](https://docs.aws.amazon.com/vpc/latest/ipam/how-it-works-ipam.html)
+- [Share an IPAM pool](https://docs.aws.amazon.com/vpc/latest/ipam/share-pool-ipam.html)
 - [How AWS Transit Gateway works](https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html)
 - [Transit Gateway VPC attachments and appliance mode](https://docs.aws.amazon.com/vpc/latest/tgw/tgw-vpc-attachments.html)
+- [Transit gateway sharing and peering](https://docs.aws.amazon.com/vpc/latest/tgw/tgw-transit-gateways.html)
 - [Centralized egress with NAT gateway and AWS Network Firewall](https://docs.aws.amazon.com/whitepapers/latest/building-scalable-secure-multi-vpc-network-infrastructure/using-nat-gateway-with-firewall.html)
 - [Gateway endpoints](https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html)
 - [Access VPC resources through AWS PrivateLink](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html)
+- [What is Amazon VPC Lattice?](https://docs.aws.amazon.com/vpc-lattice/latest/ug/what-is-vpc-lattice.html)
 - [Site-to-Site VPN tunnel options](https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html)
 - [Site-to-Site VPN route priority](https://docs.aws.amazon.com/vpn/latest/s2svpn/vpn-route-priority.html)
 - [Routing during VPN tunnel endpoint updates](https://docs.aws.amazon.com/vpn/latest/s2svpn/routing-vpn-tunnel-updates.html)
