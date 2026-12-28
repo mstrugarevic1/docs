@@ -7,8 +7,11 @@ How to connect VPCs, AWS accounts, and on-premises networks, and what to check w
 - [Choose an option](#choose-an-option)
 - [VPC Peering](#vpc-peering)
 - [Transit Gateway](#transit-gateway)
+- [Centralized egress](#centralized-egress)
 - [Cloud WAN](#cloud-wan)
 - [PrivateLink](#privatelink)
+- [Gateway endpoints](#gateway-endpoints)
+- [BGP basics](#bgp-basics)
 - [Site-to-Site VPN](#site-to-site-vpn)
 - [Direct Connect](#direct-connect)
 - [Routing and security](#routing-and-security)
@@ -28,6 +31,7 @@ How to connect VPCs, AWS accounts, and on-premises networks, and what to check w
 | Transit Gateway | Many VPCs, separated environments | One Region per gateway | Each attachment, data processed |
 | Cloud WAN | Many Regions under one policy | More to operate than one gateway | Core network edges, attachments, data processed |
 | PrivateLink | Access to one service | Only the consumer can connect | Each endpoint per AZ, data processed |
+| Gateway endpoint | S3 and DynamoDB from one VPC | Does not work from other networks | No additional charge |
 | Site-to-Site VPN | Quick setup, moderate traffic, backup | Depends on the internet | Each connection, data transfer out |
 | Direct Connect | Steady traffic, predictable latency | A physical link must be ordered | Port hours, data transfer out (or a flat rate) |
 
@@ -56,7 +60,22 @@ A Regional router that connects VPCs, VPN connections, and Direct Connect gatewa
 - **Propagation** adds the routes of an attachment to one or more route tables.
 - Environments are separated by missing routes. Production has no route to VPC C, and VPC C has no route to production.
 - Both directions need a route. Without a route to VPC C in the shared table, requests arrive but responses are dropped.
-- For central inspection, attach AWS Network Firewall to the transit gateway. With a firewall in your own VPC, turn on appliance mode for that attachment, so both directions use the same Availability Zone.
+- For central inspection, attach AWS Network Firewall to the transit gateway. With a firewall in your own VPC that inspects traffic between attachments, turn on appliance mode for that attachment, so both directions use the same Availability Zone.
+
+## Centralized egress
+
+One egress VPC gives internet access to many VPCs through a transit gateway. Use it when you want one place to filter outbound traffic and do not want NAT gateways in every VPC. For a few VPCs without inspection, a NAT gateway in each VPC is simpler. You also pay for transit gateway data processing, so compare the cost first.
+
+<p align="center">
+  <img src="../images/centralized-egress.png" alt="Two VPCs reaching the internet through a transit gateway, AWS Network Firewall, and a NAT gateway in an egress VPC" width="800">
+</p>
+
+- The transit gateway uses two route tables. The VPCs are associated with the spoke table and propagate their routes to the egress table. The egress VPC is associated with the egress table.
+- The blackhole route in the spoke table stops VPC A from reaching VPC B through the egress VPC.
+- The return route in the public subnet must point to the firewall endpoint, not to the transit gateway. Otherwise the firewall sees only one direction.
+- Use a TGW subnet, a firewall endpoint, and a NAT gateway in each Availability Zone, and keep the routes inside the same zone.
+- Appliance mode is not needed for internet egress only. It is needed when the same firewall also inspects traffic between attachments.
+- Keep S3 and DynamoDB traffic out of this path with [gateway endpoints](#gateway-endpoints) in each VPC.
 
 ## Cloud WAN
 
@@ -74,6 +93,32 @@ Private access to one service in another VPC or account, without connecting the 
 - The provider needs a Network Load Balancer and an endpoint service.
 - For a single resource, such as a database, use a **resource endpoint**. It needs no load balancer.
 - Services can be shared across Regions, but PrivateLink does not fail over between Regions.
+
+## Gateway endpoints
+
+Private access from a VPC to Amazon S3 and DynamoDB in the same Region. A gateway endpoint does not use PrivateLink. It is a route, not a network interface, and it has no additional charge. Use it by default for private subnets that need S3 or DynamoDB. Use an interface endpoint when access must also work from on-premises, a peered VPC, or through a transit gateway.
+
+<p align="center">
+  <img src="../images/vpc-endpoints.png" alt="Gateway endpoint to S3 or DynamoDB compared with an interface endpoint to AWS Secrets Manager" width="800">
+</p>
+
+- Associate the endpoint with the route table of every subnet that needs it. AWS adds the route to the service prefix list.
+- The endpoint route is more specific than `0.0.0.0/0`, so this traffic no longer goes through the NAT gateway.
+- Security groups must allow outbound HTTPS to the prefix list. Network ACLs cannot use prefix lists, so they need the CIDR ranges.
+- The endpoint policy can limit which buckets or tables are reachable.
+
+## BGP basics
+
+BGP is how two networks tell each other which CIDRs they can reach. Direct Connect requires it. Site-to-Site VPN can use it instead of static routes, so routes change automatically when a path fails.
+
+<p align="center">
+  <img src="../images/bgp-basics.png" alt="Customer router and transit gateway exchanging prefixes over two VPN connections, with AS_PATH and local preference" width="800">
+</p>
+
+- The most specific prefix wins first. AS_PATH and local preference matter only when the prefixes are the same.
+- Each side chooses the path for the traffic that it sends. Local preference sets your choice, and AS_PATH prepending influences the choice of AWS. Set both directions, or requests and responses can use different paths.
+- Use AS_PATH prepending and different local preference values between two VPN connections, not between the two tunnels of one connection. During tunnel maintenance, AWS uses MED to move traffic to the other tunnel, and both settings override MED.
+- Direct Connect uses BGP communities for the same purpose. See [Path selection](#path-selection).
 
 ## Site-to-Site VPN
 
@@ -166,6 +211,8 @@ A working route does not mean that names resolve. Test from the source host, not
 | Connection refused | The host answered. Check the service, its bind address, and the port |
 | Peering is active, no traffic | Route tables in both VPCs |
 | Transit gateway attachment is available, no traffic | Association, propagation, subnet route table |
+| S3 or DynamoDB times out from a private subnet | Endpoint route in the subnet route table, security group, network ACL |
+| No internet through the egress VPC | Return routes in the public and firewall subnets, egress route table, firewall rules |
 | VPN tunnel is `UP`, no traffic | BGP routes, on-premises firewall, overlapping CIDRs |
 | Traffic uses the VPN instead of Direct Connect | Static route or a more specific prefix over the VPN |
 | Direct Connect is up, one VPC is unreachable | Allowed prefixes, transit gateway route table |
@@ -206,9 +253,12 @@ If that does not show the problem:
 
 - [How AWS Transit Gateway works](https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html)
 - [Transit Gateway VPC attachments and appliance mode](https://docs.aws.amazon.com/vpc/latest/tgw/tgw-vpc-attachments.html)
+- [Centralized egress with NAT gateway and AWS Network Firewall](https://docs.aws.amazon.com/whitepapers/latest/building-scalable-secure-multi-vpc-network-infrastructure/using-nat-gateway-with-firewall.html)
+- [Gateway endpoints](https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html)
 - [Access VPC resources through AWS PrivateLink](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html)
 - [Site-to-Site VPN tunnel options](https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html)
 - [Site-to-Site VPN route priority](https://docs.aws.amazon.com/vpn/latest/s2svpn/vpn-route-priority.html)
+- [Routing during VPN tunnel endpoint updates](https://docs.aws.amazon.com/vpn/latest/s2svpn/routing-vpn-tunnel-updates.html)
 - [Direct Connect gateways and transit gateway associations](https://docs.aws.amazon.com/directconnect/latest/UserGuide/direct-connect-transit-gateways.html)
 - [Direct Connect allowed prefixes](https://docs.aws.amazon.com/directconnect/latest/UserGuide/allowed-to-prefixes.html)
 - [Direct Connect routing policies and BGP communities](https://docs.aws.amazon.com/directconnect/latest/UserGuide/routing-and-bgp.html)
